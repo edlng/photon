@@ -15,10 +15,11 @@ ruff format --check . && ruff check . && mypy
 - `ruff format .` fixes formatting.
 - [`tests/README.md`](tests/README.md) describes the test layout and how to run the unit and end-to-end tests separately.
 
-CI runs the tests on Python 3.10, 3.12 and 3.14, and the lint, type check and package build on 3.12. Two further suites run in CI and can be reproduced locally:
+CI runs the tests on Python 3.10, 3.12 and 3.14, and the lint, type check and package build on 3.12. Three further suites run in CI and can be reproduced locally:
 
 - The compatibility matrix, which runs the tests on every Python version from 3.10 to 3.14, against the minimum supported boto3, and from a clean wheel install.
 - The cross-client alignment tests, which run the fixtures in `shared/` that every client must agree on. Run them with `python -m pytest -m alignment --no-cov`. The client CI workflow excludes them with `-m "not alignment"`.
+- The live tests in `tests/integ/`, which run the scenarios of `examples/local_e2e.py` against a real ElastiCache Serverless cache and DynamoDB table. They need AWS credentials and the `ELASTICACHE_CACHE_HOST` and `ELASTICACHE_CACHE_NAME` variables from `.env.example`, and they read `ELASTICACHE_CACHE_PORT`, `ELASTICACHE_CACHE_USER_ID`, `ELASTICACHE_CA_CERT`, `ELASTICACHE_TABLE_NAME` and `AWS_REGION` when set. Without the two required variables, `python -m pytest` skips them, and `python -m pytest -m live --no-cov` fails. The `Live CI` workflow runs them on a self-hosted runner in the cache's VPC, and the client CI workflow excludes them with `-m "not alignment and not live"`.
 
 ## Internals
 
