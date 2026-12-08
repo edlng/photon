@@ -2,8 +2,9 @@ name: Live CI
 
 # Runs the tests marked `live` against a real ElastiCache Serverless cache and DynamoDB table.
 # The cache is only reachable from inside its VPC, so the tests run on a self-hosted runner on an
-# EC2 instance in that VPC. The instance is stopped between runs. The first job starts it, its
-# runner service comes online on boot, and the last job stops it again.
+# EC2 instance in that VPC. The instance is stopped between runs. The first job starts it, and
+# its runner service comes online on boot. The instance stops itself after 15 minutes without a
+# runner job, so overlapping runs never stop each other's runner.
 #
 # Pushes to main and release branches and manual runs start at once. A pull request to main waits
 # for a maintainer to approve the `approve` job, which uses the live-approval environment with
@@ -20,7 +21,7 @@ name: Live CI
 #
 # Setup outside this repository, per AWS_LIVE environment variable:
 #   AWS_REGION                 Region of the cache, table, and runner instance.
-#   LIVE_RUNNER_ROLE_ARN       IAM role that can start and stop the runner instance.
+#   LIVE_RUNNER_ROLE_ARN       IAM role that can start the runner instance.
 #   LIVE_TEST_ROLE_ARN         IAM role that can use the test table and connect to the cache.
 #                              Both roles trust GitHub OIDC tokens for this repository and the
 #                              AWS_LIVE environment only.
@@ -45,8 +46,8 @@ permissions:
   contents: read
 
 # One run per pull request or branch. A new push to a pull request cancels its older run, so a
-# run waiting for approval does not hold up other pull requests or main. Runs on different
-# groups share the runner, and stop-runner leaves it running while another run is in progress.
+# run waiting for approval does not hold up other pull requests or main. Runs in different
+# groups share the runner, which takes one job at a time.
 concurrency:
   group: live-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
@@ -90,11 +91,18 @@ jobs:
           role-to-assume: ${{ vars.LIVE_RUNNER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # The python job waits in the queue until the runner comes online after boot.
+      # Starting a running instance does nothing. An instance that is shutting itself down
+      # cannot start until it has stopped. The python job waits in the queue until the runner
+      # comes online after boot.
       - name: Start the runner instance
         env:
           INSTANCE_ID: ${{ vars.LIVE_RUNNER_INSTANCE_ID }}
         run: |
+          state=$(aws ec2 describe-instances --instance-ids "$INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].State.Name' --output text)
+          if [ "$state" = stopping ]; then
+            aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+          fi
           aws ec2 start-instances --instance-ids "$INSTANCE_ID" --output text
           aws ec2 wait instance-running --instance-ids "$INSTANCE_ID"
 
@@ -156,38 +164,3 @@ jobs:
           name: test-results-live-python
           path: python/test-results-live.xml
           retention-days: 7
-
-  stop-runner:
-    name: stop runner
-    needs: [start-runner, python]
-    # Stop the runner even when the tests fail, but not when it never started.
-    if: always() && needs.start-runner.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: AWS_LIVE
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          role-to-assume: ${{ vars.LIVE_RUNNER_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-
-      # Another run in progress still needs the runner. The last run to finish stops it.
-      - name: Stop the runner instance
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INSTANCE_ID: ${{ vars.LIVE_RUNNER_INSTANCE_ID }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          others=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow live-ci.yml \
-            --status in_progress --json databaseId \
-            --jq "[.[] | select(.databaseId != $RUN_ID)] | length")
-          if [ "$others" -gt 0 ]; then
-            echo "$others other Live CI run(s) in progress, leaving the runner on"
-            exit 0
-          fi
-          aws ec2 stop-instances --instance-ids "$INSTANCE_ID" --output text
