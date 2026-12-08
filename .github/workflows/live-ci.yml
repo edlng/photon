@@ -2,28 +2,29 @@ name: Live CI
 
 # Runs the tests marked `live` against a real ElastiCache Serverless cache and DynamoDB table.
 # The cache is only reachable from inside its VPC, so the tests run on a self-hosted runner on an
-# EC2 instance in that VPC. The instance stays running, and no job stops it. The first job starts
-# it in case it was stopped, for example for maintenance. Its runner service comes online on boot.
+# EC2 instance in that VPC. The instance stays running, and no job stops it. Its runner service
+# comes online on boot.
 #
-# Pushes to main and release branches and manual runs start at once. A pull request to main waits
-# for a maintainer to approve the `approve` job, which uses the live-approval environment with
-# required reviewers. The run then executes the pull request's code with access to the AWS roles,
-# so read the diff before approving.
+# Pushes to main and release branches and manual runs use the AWS_ACTIONS environment, which allows
+# main and release branches only, and start at once. They first start the instance in case it was
+# stopped, for example for maintenance.
 #
-# Pull requests use pull_request_target. Workflows triggered by pull_request from a fork cannot
-# request an OIDC token. pull_request_target always runs this file from main, so a pull request
-# cannot change these steps, and the checkout pins the commit the maintainer approved. Each new
-# push to the pull request starts a new run that needs a new approval.
+# A pull request to main uses the AWS_ACTIONS_PR environment, which requires a maintainer's approval.
+# The python job waits until a maintainer clicks Review deployments. It then runs the pull
+# request's code with access to the AWS test role, so read the diff before approving. A pull
+# request can edit this file, but it cannot change environment protection rules, and AWS_ACTIONS
+# rejects pull request refs. Pull requests from forks skip the live job, because GitHub gives
+# their workflows no OIDC token. To test a fork's change, push it to a branch in this repository.
 #
 # The workflow is not part of the ci aggregate job or a required check, so a pull request can merge
 # without it.
 #
-# Setup outside this repository, per AWS_LIVE environment variable:
+# Setup outside this repository. AWS_ACTIONS and AWS_ACTIONS_PR hold the same variables:
 #   AWS_REGION                 Region of the cache, table, and runner instance.
 #   LIVE_RUNNER_ROLE_ARN       IAM role that can start the runner instance.
 #   LIVE_TEST_ROLE_ARN         IAM role that can use the test table and connect to the cache.
 #                              Both roles trust GitHub OIDC tokens for this repository and the
-#                              AWS_LIVE environment only.
+#                              AWS_ACTIONS and AWS_ACTIONS_PR environments only.
 #   LIVE_RUNNER_INSTANCE_ID    EC2 instance that hosts the runner, labeled photon-live.
 #   ELASTICACHE_CACHE_HOST     Cache endpoint host.
 #   ELASTICACHE_CACHE_NAME     Cache name.
@@ -34,11 +35,12 @@ on:
     paths:
       - python/**
       - .github/workflows/live-ci.yml
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
     paths:
       - python/**
+      - .github/workflows/live-ci.yml
   workflow_dispatch:
 
 permissions:
@@ -49,37 +51,20 @@ permissions:
 # groups share the runner, which takes one job at a time.
 concurrency:
   group: live-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_COLOR: "1"
   PY_COLORS: "1"
 
 jobs:
-  # The approval button. Only pull request runs need it.
-  approve:
-    name: approve
-    if: github.event_name == 'pull_request_target'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: live-approval
-    permissions: {}
-    steps:
-      - name: Record the approved commit
-        env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: echo "Approved live tests for $HEAD_SHA"
-
+  # Pull requests skip this job, so their only approval is the one for the python job.
   start-runner:
     name: start runner
-    needs: approve
-    # Runs after an approval, or at once when the approve job was skipped (push or manual run).
-    if: >-
-      !cancelled() &&
-      (needs.approve.result == 'success' || needs.approve.result == 'skipped')
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: AWS_LIVE
+    environment: AWS_ACTIONS
     permissions:
       contents: read
       id-token: write
@@ -108,12 +93,15 @@ jobs:
   python:
     name: python
     needs: start-runner
-    # The default condition also needs every earlier job to succeed, and approve is skipped
-    # outside pull requests.
-    if: ${{ !cancelled() && needs.start-runner.result == 'success' }}
+    # Runs after start-runner, or without it for a pull request from a branch in this repository.
+    if: >-
+      !cancelled() &&
+      (needs.start-runner.result == 'success' ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: [self-hosted, linux, photon-live]
     timeout-minutes: 30
-    environment: AWS_LIVE
+    environment: ${{ github.event_name == 'pull_request' && 'AWS_ACTIONS_PR' || 'AWS_ACTIONS' }}
     permissions:
       contents: read
       id-token: write
@@ -126,11 +114,9 @@ jobs:
       ELASTICACHE_CACHE_NAME: ${{ vars.ELASTICACHE_CACHE_NAME }}
       ELASTICACHE_TABLE_NAME: ${{ vars.ELASTICACHE_TABLE_NAME }}
     steps:
-      # pull_request_target checks out main by default. Pin the approved pull request commit.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Configure AWS credentials

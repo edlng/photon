@@ -28,10 +28,11 @@
 - `.github/workflows/`: CI contracts for each client. `live-ci.yml` runs the
   tests tagged `live` against a real cache and DynamoDB table on a self-hosted
   runner. It runs on pushes to `main` and `release-*` and on demand. On a pull
-  request it waits until a maintainer approves the `live-approval` environment,
-  then runs the pull request's code with AWS access, so review the diff first.
-  The `ci` aggregate does not need it, so a pull request can merge without it.
-  Only Python has live tests so far.
+  request from a branch in this repository it waits until a maintainer approves
+  the `AWS_ACTIONS_PR` environment, then runs the pull request's code with AWS
+  access, so review the diff first. Pull requests from forks skip it. The `ci`
+  aggregate does not need it, so a pull request can merge without it. Only
+  Python has live tests so far.
 
 ## Source of truth
 
