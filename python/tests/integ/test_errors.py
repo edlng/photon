@@ -17,3 +17,5 @@ def test_origin_error_reaches_the_caller(cached, items):
         cached.get_item(**missing)
 
     assert error.value.response["Error"]["Code"] == "ResourceNotFoundException"
+
+# Dummy change to test the Live CI approval gate. Do not merge.
