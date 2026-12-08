@@ -2,9 +2,8 @@ name: Live CI
 
 # Runs the tests marked `live` against a real ElastiCache Serverless cache and DynamoDB table.
 # The cache is only reachable from inside its VPC, so the tests run on a self-hosted runner on an
-# EC2 instance in that VPC. The instance is stopped between runs. The first job starts it, and
-# its runner service comes online on boot. The instance stops itself after 15 minutes without a
-# runner job, so overlapping runs never stop each other's runner.
+# EC2 instance in that VPC. The instance stays running, and no job stops it. The first job starts
+# it in case it was stopped, for example for maintenance. Its runner service comes online on boot.
 #
 # Pushes to main and release branches and manual runs start at once. A pull request to main waits
 # for a maintainer to approve the `approve` job, which uses the live-approval environment with
@@ -91,9 +90,9 @@ jobs:
           role-to-assume: ${{ vars.LIVE_RUNNER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      # Starting a running instance does nothing. An instance that is shutting itself down
-      # cannot start until it has stopped. The python job waits in the queue until the runner
-      # comes online after boot.
+      # Starting a running instance does nothing. An instance that is stopping cannot start until
+      # it has stopped. After a start, the python job waits in the queue until the runner comes
+      # online.
       - name: Start the runner instance
         env:
           INSTANCE_ID: ${{ vars.LIVE_RUNNER_INSTANCE_ID }}
